@@ -21,7 +21,7 @@
     "start": "next start",
     "test:vision": "node --test lib/vision.test.mts",
     "test:qc": "vitest run lib/qc.test.ts",
-    "test": "vitest run lib/qc.test.ts lib/packager.test.ts lib/optimize-image.test.ts lib/package-gate.test.ts"
+    "test": "vitest run lib/qc.test.ts lib/packager.test.ts lib/optimize-image.test.ts lib/package-gate.test.ts lib/safe-failure.test.ts"
   },
   "version": "0.1.0"
 }

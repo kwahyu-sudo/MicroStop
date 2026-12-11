@@ -317,6 +317,37 @@ export async function executeRun(id: string, emit: Emit): Promise<void> {
   if (state.status === "completed" || state.status === "cancelled") {
     throw new Error(`run ${id} is already ${state.status} and cannot run again`);
   }
+  try {
+    await executePhases(stored, emit);
+  } catch (err) {
+    // Safe failure for the unexpected (S7): never leave a run wedged in
+    // "running" with retry refused. In-flight steps go back to waiting so
+    // a retry redoes exactly the unfinished work; finished images keep
+    // their results and no metadata is invented. Details stay server-side.
+    console.error(`executeRun ${id} failed unexpectedly:`, err);
+    for (const img of state.images) {
+      for (const step of Object.values(img.steps)) {
+        if (step.status === "running") step.status = "waiting";
+      }
+      if (img.status === "running") img.status = "waiting";
+    }
+    state.status = "stopped";
+    state.retryable = true;
+    state.error =
+      "The agent hit an unexpected internal error and stopped cleanly. " +
+      "Images already processed keep their results; nothing was packaged. " +
+      "Retry to resume from where it stopped.";
+    state.summary = summarize(state);
+    try {
+      emit(snapshot(state));
+    } catch {
+      // Listener already gone; the stored state above is what matters.
+    }
+  }
+}
+
+async function executePhases(stored: StoredRun, emit: Emit): Promise<void> {
+  const { state } = stored;
   const send = () => emit(snapshot(state));
 
   state.status = "running";
@@ -408,51 +439,79 @@ export async function executeRun(id: string, emit: Emit): Promise<void> {
   // Phase 3 — vision + validation per survivor, sequentially.
   for (const img of state.images) {
     if (img.steps.duplicate.status !== "passed") continue;
-    if (img.steps.vision.status === "passed") continue;
+    // Fully finished (vision + validation) images are skipped on retry.
+    // Vision done but validation interrupted: re-validate the stored
+    // metadata below without paying for another vision call.
+    const visionDone = img.steps.vision.status === "passed" && !!img.vision;
+    if (
+      visionDone &&
+      (img.steps.validation.status === "passed" ||
+        img.steps.validation.status === "flagged")
+    ) {
+      continue;
+    }
     img.status = "running";
     img.error = undefined;
-    img.steps.vision = { status: "running" };
+    if (!visionDone) img.steps.vision = { status: "running" };
     img.steps.validation = { status: "waiting" };
     send();
 
-    const format = img.qc?.format;
-    const mimeType =
-      format === "png" ? "image/png" : format === "jpeg" ? "image/jpeg" : stored.images[img.index].mimeType;
-    const outcome = await visionAnalyze(stored.images[img.index].buffer, mimeType);
+    let r: {
+      defects: string[];
+      commercial_ok: boolean;
+      confidence: number;
+      title: string;
+      keywords: string[];
+    };
+    if (visionDone) {
+      const v = img.vision!;
+      r = {
+        defects: v.defects,
+        commercial_ok: v.commercialOk,
+        confidence: v.confidence,
+        title: v.title,
+        keywords: v.keywords,
+      };
+    } else {
+      const format = img.qc?.format;
+      const mimeType =
+        format === "png" ? "image/png" : format === "jpeg" ? "image/jpeg" : stored.images[img.index].mimeType;
+      const outcome = await visionAnalyze(stored.images[img.index].buffer, mimeType);
 
-    if (!outcome.ok) {
-      // Safe failure: stop cleanly, keep state, never invent metadata.
-      img.steps.vision = { status: "failed", detail: outcome.reason };
-      img.steps.validation.status = "skipped";
-      img.status = "failed";
-      img.error = outcome.reason;
-      state.status = "stopped";
-      state.retryable = true;
-      state.error =
-        `Stopped at “${img.name}”: ${outcome.reason} ` +
-        "Images already processed keep their results; nothing was packaged. Fix the cause and retry to resume from here.";
-      state.summary = summarize(state);
+      if (!outcome.ok) {
+        // Safe failure: stop cleanly, keep state, never invent metadata.
+        img.steps.vision = { status: "failed", detail: outcome.reason };
+        img.steps.validation.status = "skipped";
+        img.status = "failed";
+        img.error = outcome.reason;
+        state.status = "stopped";
+        state.retryable = true;
+        state.error =
+          `Stopped at “${img.name}”: ${outcome.reason} ` +
+          "Images already processed keep their results; nothing was packaged. Fix the cause and retry to resume from here.";
+        state.summary = summarize(state);
+        send();
+        return;
+      }
+
+      r = outcome.result;
+      img.vision = {
+        subject: outcome.result.subject,
+        defects: r.defects,
+        commercialOk: r.commercial_ok,
+        confidence: r.confidence,
+        title: r.title,
+        keywords: r.keywords,
+        category: outcome.result.category,
+        provider: `${outcome.provider} (${outcome.model})`,
+        warnings: outcome.warnings,
+      };
+      img.steps.vision = {
+        status: "passed",
+        detail: `${r.keywords.length} keywords · confidence ${Math.round(r.confidence * 100)}% · ${outcome.provider}`,
+      };
       send();
-      return;
     }
-
-    const r = outcome.result;
-    img.vision = {
-      subject: r.subject,
-      defects: r.defects,
-      commercialOk: r.commercial_ok,
-      confidence: r.confidence,
-      title: r.title,
-      keywords: r.keywords,
-      category: r.category,
-      provider: `${outcome.provider} (${outcome.model})`,
-      warnings: outcome.warnings,
-    };
-    img.steps.vision = {
-      status: "passed",
-      detail: `${r.keywords.length} keywords · confidence ${Math.round(r.confidence * 100)}% · ${outcome.provider}`,
-    };
-    send();
 
     // Phase 4 (per image) — deterministic validation of the metadata.
     img.steps.validation.status = "running";
@@ -465,12 +524,14 @@ export async function executeRun(id: string, emit: Emit): Promise<void> {
     if (r.defects.length > 0) problems.push(`${r.defects.length} visual defect(s) reported`);
 
     if (!r.commercial_ok) {
-      img.flags.push({
-        code: "not-commercial",
-        message:
-          "Vision QC judged this not commercially usable" +
-          (r.defects.length ? `: ${r.defects.join("; ")}` : "."),
-      });
+      if (!img.flags.some((f) => f.code === "not-commercial")) {
+        img.flags.push({
+          code: "not-commercial",
+          message:
+            "Vision QC judged this not commercially usable" +
+            (r.defects.length ? `: ${r.defects.join("; ")}` : "."),
+        });
+      }
       img.steps.validation = {
         status: "flagged",
         detail: "Excluded from the package (not commercially usable).",

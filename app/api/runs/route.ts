@@ -46,9 +46,12 @@ export async function POST(req: Request): Promise<Response> {
     return jsonError(400, "Request is too long (max 2000 characters).");
   }
 
+  // Zero-byte files are kept on purpose (S7): silently dropping one made
+  // the batch count lie. QC flags it "unreadable" and the batch continues,
+  // exactly like any other corrupt file.
   const files = form
     .getAll("images")
-    .filter((f): f is File => f instanceof File && f.size > 0);
+    .filter((f): f is File => f instanceof File);
   if (files.length === 0) {
     return jsonError(400, "Add at least one JPG or PNG image.");
   }

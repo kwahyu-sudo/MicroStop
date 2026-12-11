@@ -144,11 +144,12 @@ export async function POST(
     completeRun(id, info, result.zip);
     return zipResponse(result.zip, info);
   } catch (err) {
-    // Safe failure: run stays awaiting-confirmation, user can confirm again.
-    const message = err instanceof Error ? err.message : String(err);
+    // Safe failure: run stays awaiting-confirmation, user can confirm
+    // again. Internal error detail stays in the server log (S7).
+    console.error(`package creation failed for run ${id}:`, err);
     return jsonError(
       500,
-      `Package creation failed (${message}). Nothing was finalized; the run is still awaiting your confirmation, so you can try again.`,
+      "Package creation failed unexpectedly. Nothing was finalized; the run is still awaiting your confirmation, so you can try again.",
     );
   } finally {
     stored.packaging = false;
