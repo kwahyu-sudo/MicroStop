@@ -5,9 +5,9 @@
 // never leave this module. With no key at all, or when every provider fails,
 // the result is a structured { ok: false, reason } — metadata is never invented.
 //
-// Model defaults verified 2026-12-12 against public docs:
-// - Gemini "gemini-3.8-flash": current GA Flash, listed on the free tier;
-//   gemini-2.5-flash is retired for new API keys. Override with GEMINI_MODEL.
+// Model defaults verified 2026-12-12:
+// - Gemini "gemini-flash-latest": verified present on the owner's API key
+//   (alongside gemini-2.5-flash). Override with GEMINI_MODEL.
 // - Groq "qwen/qwen3.8-27b": the multimodal (text+image, JSON mode) model on
 //   GroqDocs' Images and Vision page; meta-llama/llama-4-scout-17b-16e-instruct
 //   was shut down 2026-07-17. Override with GROQ_VISION_MODEL.
@@ -51,7 +51,7 @@ export interface AnalyzeOptions {
   groqModel?: string;
 }
 
-export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+export const DEFAULT_GEMINI_MODEL = "gemini-flash-latest";
 export const DEFAULT_GROQ_VISION_MODEL = "qwen/qwen3.8-27b";
 
 const ADOBE_CATEGORIES = [

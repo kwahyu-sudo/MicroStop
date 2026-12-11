@@ -17,6 +17,21 @@ const EXAMPLES = [
   "Prepare these images for Shutterstock",
 ];
 
+/**
+ * Built-in sample batch (public/samples): 4 images that pass QC, 1
+ * undersized (~1 MP) and 1 duplicate of the first — so the full flow,
+ * including both flags, runs end-to-end with no images of your own.
+ */
+const SAMPLE_REQUEST = "Prepare these images for Adobe Stock upload";
+const SAMPLE_FILES = [
+  "sample-01-onde-onde.jpg",
+  "sample-02-kue-lapis.jpg",
+  "sample-03-steak.jpg",
+  "sample-04-nasi-goreng-merah.jpg",
+  "sample-05-undersized.jpg",
+  "sample-06-duplicate.jpg",
+];
+
 interface PickedFile {
   file: File;
   thumbUrl: string | null;
@@ -96,6 +111,7 @@ export default function Home() {
   const [cancelling, setCancelling] = useState(false);
   const [optimizeNote, setOptimizeNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadingSamples, setLoadingSamples] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
@@ -132,6 +148,34 @@ export default function Home() {
       if (target?.thumbUrl) URL.revokeObjectURL(target.thumbUrl);
       return prev.filter((_, i) => i !== index);
     });
+
+  /** Load the built-in sample batch + example request, ready to run. */
+  async function loadSamples() {
+    if (busy || loadingSamples) return;
+    setLoadingSamples(true);
+    setError(null);
+    try {
+      const files = await Promise.all(
+        SAMPLE_FILES.map(async (name) => {
+          const res = await fetch(`/samples/${name}`);
+          if (!res.ok) throw new Error(`Sample ${name} failed to load (${res.status}).`);
+          const blob = await res.blob();
+          return new File([blob], name, { type: "image/jpeg" });
+        }),
+      );
+      setPicked((prev) => {
+        prev.forEach((p) => p.thumbUrl && URL.revokeObjectURL(p.thumbUrl));
+        return files.map((file) => ({ file, thumbUrl: URL.createObjectURL(file) }));
+      });
+      setRequest(SAMPLE_REQUEST);
+      setRun(null);
+      setOptimizeNote(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingSamples(false);
+    }
+  }
 
   const canStart = !busy && request.trim().length > 0 && picked.length > 0;
 
@@ -316,6 +360,21 @@ export default function Home() {
               {ex}
             </button>
           ))}
+        </div>
+
+        <div className="actions">
+          <button
+            type="button"
+            className="ghost"
+            disabled={busy || loadingSamples}
+            onClick={loadSamples}
+          >
+            {loadingSamples ? "Loading sample data…" : "Try sample data"}
+          </button>
+          <span className="hint">
+            No images handy? Load 6 sample images (4 pass, 1 undersized, 1
+            duplicate) with the request filled in — then press Start agent.
+          </span>
         </div>
 
         <div
