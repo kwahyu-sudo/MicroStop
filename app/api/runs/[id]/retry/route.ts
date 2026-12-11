@@ -29,5 +29,11 @@ export async function POST(
   if (state.status === "awaiting-confirmation") {
     return jsonError(409, "This run already finished and is awaiting your confirmation.");
   }
+  if (state.status === "completed") {
+    return jsonError(409, "This run already produced its package. Start a new run for another batch.");
+  }
+  if (state.status === "cancelled") {
+    return jsonError(409, "This run was cancelled at the confirmation gate. Start a new run for another batch.");
+  }
   return streamRun(id);
 }

@@ -1,1 +1,27 @@
-{"dependencies":{"jszip":"^3.10.2","next":"16.5.1","react":"19.3.1","react-dom":"19.3.1","sharp":"^0.35.6"},"devDependencies":{"@types/node":"^24.0.0","@types/react":"^19.0.0","@types/react-dom":"^19.0.0","typescript":"^5.9.0","vitest":"^5.1.2"},"name":"microstop","private":true,"scripts":{"build":"next build","dev":"next dev","start":"next start","test:vision":"node --test lib/vision.test.mts","test:qc":"vitest run lib/qc.test.ts"},"version":"0.1.0"}
+{
+  "dependencies": {
+    "jszip": "^3.10.2",
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "sharp": "^0.35.6"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.9.0",
+    "vitest": "^5.1.2"
+  },
+  "name": "microstop",
+  "private": true,
+  "scripts": {
+    "build": "next build",
+    "dev": "next dev",
+    "start": "next start",
+    "test:vision": "node --test lib/vision.test.mts",
+    "test:qc": "vitest run lib/qc.test.ts",
+    "test": "vitest run lib/qc.test.ts lib/packager.test.ts lib/optimize-image.test.ts lib/package-gate.test.ts"
+  },
+  "version": "0.1.0"
+}

@@ -18,6 +18,7 @@ import { analyzeImage as qcAnalyze, isDuplicateHash, hammingDistance } from "./q
 import { analyzeImage as visionAnalyze } from "./vision";
 import type {
   ImageState,
+  PackageInfo,
   PlanStep,
   Platform,
   RunState,
@@ -120,10 +121,14 @@ export interface StoredImage {
   dhash: string | null;
 }
 
-interface StoredRun {
+export interface StoredRun {
   state: RunState;
   images: StoredImage[];
   createdAtMs: number;
+  /** Cached ZIP after confirmation, for idempotent re-download (S5b). */
+  packageZip?: Buffer;
+  /** True while buildPackage is running; guards double-confirm races. */
+  packaging?: boolean;
 }
 
 // Survive dev HMR module reloads; one store per server process.
@@ -147,6 +152,56 @@ function sweepRuns(now: number) {
 export function getRun(id: string): RunState | null {
   sweepRuns(Date.now());
   return runs.get(id)?.state ?? null;
+}
+
+/**
+ * Server-only accessor to the full stored run (state + image buffers).
+ * The S5b package/cancel routes use it to enforce the confirmation gate
+ * and hand buffers to the packager. Never serialize this to the client —
+ * use getRun() for anything user-facing.
+ */
+export function getStoredRun(id: string): StoredRun | null {
+  sweepRuns(Date.now());
+  return runs.get(id) ?? null;
+}
+
+function clearBuffers(stored: StoredRun): void {
+  for (const image of stored.images) image.buffer = Buffer.alloc(0);
+}
+
+/**
+ * Mark a run completed after the user confirmed and the ZIP was built.
+ * The ZIP is cached for idempotent re-download (each download still needs
+ * an explicit confirm); raw image buffers are freed.
+ */
+export function completeRun(
+  id: string,
+  info: PackageInfo,
+  zip: Buffer,
+): RunState | null {
+  const stored = runs.get(id);
+  if (!stored) return null;
+  stored.packageZip = zip;
+  stored.state.package = info;
+  stored.state.status = "completed";
+  stored.state.retryable = false;
+  stored.state.summary = summarize(stored.state);
+  clearBuffers(stored);
+  return stored.state;
+}
+
+/**
+ * Cancel a run at the confirmation gate: no package is created and the
+ * image buffers are dropped. Returns null for an unknown run.
+ */
+export function cancelRun(id: string): RunState | null {
+  const stored = runs.get(id);
+  if (!stored) return null;
+  stored.state.status = "cancelled";
+  stored.state.retryable = false;
+  stored.state.summary = summarize(stored.state);
+  clearBuffers(stored);
+  return stored.state;
 }
 
 // --------------------------------------------------------------- rate limit
@@ -259,6 +314,9 @@ export async function executeRun(id: string, emit: Emit): Promise<void> {
   const stored = runs.get(id);
   if (!stored) throw new Error(`unknown run ${id}`);
   const { state } = stored;
+  if (state.status === "completed" || state.status === "cancelled") {
+    throw new Error(`run ${id} is already ${state.status} and cannot run again`);
+  }
   const send = () => emit(snapshot(state));
 
   state.status = "running";

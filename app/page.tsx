@@ -1,8 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import ConfirmationGate from "@/components/confirmation-gate";
+import { optimizeImages, UPLOAD_BUDGET_BYTES } from "@/lib/optimize-image";
 import type {
   ImageState,
+  PackagedFileInfo,
   RunState,
   StepStatus,
 } from "@/lib/run-types";
@@ -88,6 +91,10 @@ export default function Home() {
   const [picked, setPicked] = useState<PickedFile[]>([]);
   const [run, setRun] = useState<RunState | null>(null);
   const [busy, setBusy] = useState(false);
+  const [phase, setPhase] = useState<"idle" | "optimizing" | "running">("idle");
+  const [packaging, setPackaging] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [optimizeNote, setOptimizeNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -133,16 +140,123 @@ export default function Home() {
     setBusy(true);
     setError(null);
     setRun(null);
+    setOptimizeNote(null);
     try {
+      // Downscale large images in the browser so the batch fits the
+      // ~4.5 MB serverless upload limit (kept ≥4 MP when the original is).
+      setPhase("optimizing");
+      const { prepared, totalBytes, optimizedCount } = await optimizeImages(
+        picked.map((p) => p.file),
+      );
+      setOptimizeNote(
+        optimizedCount > 0
+          ? `${optimizedCount} of ${prepared.length} image(s) optimized in your browser for upload; batch sent is ${(totalBytes / 1024 / 1024).toFixed(2)} MB.`
+          : `Batch sent as-is (${(totalBytes / 1024 / 1024).toFixed(2)} MB) — no image needed optimizing.`,
+      );
+      if (totalBytes > UPLOAD_BUDGET_BYTES) {
+        throw new Error(
+          `This batch is still ${(totalBytes / 1024 / 1024).toFixed(1)} MB after optimization — over the ~4.5 MB upload limit. Split it into smaller batches and run them one at a time.`,
+        );
+      }
+      setPhase("running");
       const form = new FormData();
       form.set("request", request.trim());
-      for (const p of picked) form.append("images", p.file);
+      for (const p of prepared) form.append("images", p.file);
       const res = await fetch("/api/runs", { method: "POST", body: form });
       await consumeStream(res, setRun);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
+      setPhase("idle");
+    }
+  }
+
+  /** Explicit yes at the gate: create (or re-download) the ZIP package. */
+  async function confirmPackage() {
+    if (!run || packaging) return;
+    setPackaging(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/runs/${run.id}/package`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ confirm: true }),
+      });
+      if (!res.ok) {
+        let message = `Package request failed (${res.status}).`;
+        try {
+          const data = (await res.json()) as { error?: string };
+          if (data.error) message = data.error;
+        } catch {
+          /* keep default */
+        }
+        throw new Error(message);
+      }
+      const disposition = res.headers.get("content-disposition") ?? "";
+      const filename =
+        disposition.match(/filename="([^"]+)"/)?.[1] ??
+        `microstop-package-${run.platform}.zip`;
+      let files: PackagedFileInfo[] | null = null;
+      try {
+        const header = res.headers.get("x-microstop-files");
+        if (header) files = JSON.parse(decodeURIComponent(header)) as PackagedFileInfo[];
+      } catch {
+        files = null;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      // Refresh run state (now "completed" with the package contents);
+      // fall back to the response header if the refresh fails.
+      try {
+        const stateRes = await fetch(`/api/runs/${run.id}`);
+        if (stateRes.ok) setRun((await stateRes.json()) as RunState);
+        else throw new Error("refresh failed");
+      } catch {
+        if (files) {
+          setRun((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  status: "completed",
+                  package: {
+                    filename,
+                    files,
+                    createdAt: new Date().toISOString(),
+                  },
+                }
+              : prev,
+          );
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPackaging(false);
+    }
+  }
+
+  /** Explicit no at the gate: cancel server-side, no package is created. */
+  async function cancelAtGate() {
+    if (!run || cancelling) return;
+    setCancelling(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/runs/${run.id}/cancel`, { method: "POST" });
+      const data = (await res.json()) as RunState & { error?: string };
+      if (!res.ok) throw new Error(data.error ?? `Cancel failed (${res.status}).`);
+      setRun(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCancelling(false);
     }
   }
 
@@ -225,6 +339,13 @@ export default function Home() {
           Drop JPG or PNG images here, or click to choose
           <span className="hint"> — up to {MAX_IMAGES} per run, 15 MB each, ≥4 MP</span>
         </div>
+        <p className="hint optimize-note">
+          Large images are optimized in your browser before upload
+          (downscaled to JPEG, kept at ≥4 MP when the original is) so the
+          batch fits upload limits. QC dimensions are measured on the file
+          actually sent, and the package contains those optimized files.
+          Undersized images are never upscaled — they stay flagged.
+        </p>
         <input
           ref={fileInput}
           type="file"
@@ -267,7 +388,11 @@ export default function Home() {
 
         <div className="actions">
           <button type="button" className="primary" disabled={!canStart} onClick={start}>
-            {busy ? "Agent working…" : "Start agent"}
+            {phase === "optimizing"
+              ? "Optimizing images…"
+              : busy
+                ? "Agent working…"
+                : "Start agent"}
           </button>
           {!busy && request.trim() === "" && (
             <span className="hint">Write a request first — images alone don&apos;t start the agent.</span>
@@ -281,6 +406,7 @@ export default function Home() {
             </button>
           )}
         </div>
+        {optimizeNote && <p className="hint">{optimizeNote}</p>}
         {error && (
           <p className="banner error" role="alert">
             {error}
@@ -319,6 +445,8 @@ export default function Home() {
                 {run.status === "running" && "running…"}
                 {run.status === "awaiting-confirmation" && "done — awaiting your confirmation"}
                 {run.status === "stopped" && "stopped cleanly"}
+                {run.status === "completed" && "package created after your confirmation"}
+                {run.status === "cancelled" && "cancelled — no package created"}
               </span>
             </h2>
             <div className="images">
@@ -342,43 +470,22 @@ export default function Home() {
             </section>
           )}
 
-          {run.summary && run.status === "awaiting-confirmation" && (
-            <section className="card summary" aria-label="Batch summary">
-              <h2>Batch summary — ready for your confirmation</h2>
-              <ul className="counts">
-                <li><strong>{run.summary.passed}</strong> passed</li>
-                <li><strong>{run.summary.needsReview}</strong> need review</li>
-                <li><strong>{run.summary.flagged}</strong> flagged &amp; excluded</li>
-                <li><strong>{run.summary.total}</strong> total</li>
-              </ul>
-              {run.summary.titles.length > 0 && (
-                <>
-                  <h3>Titles that will go into the package</h3>
-                  <ul className="titles">
-                    {run.summary.titles.map((t) => (
-                      <li key={t.name}>
-                        <span className="hint">{t.name}</span> — {t.title}
-                      </li>
-                    ))}
-                  </ul>
-                </>
-              )}
-              <p className="banner note">
-                The agent stops here. Packaging (renamed JPGs with embedded
-                metadata + CSV + QC report in a ZIP) only happens after your
-                explicit confirmation in the next step — nothing has been
-                finalized yet.
-              </p>
-            </section>
-          )}
+          <ConfirmationGate
+            run={run}
+            packaging={packaging}
+            cancelling={cancelling}
+            onConfirm={confirmPackage}
+            onCancel={cancelAtGate}
+          />
         </>
       )}
 
       <footer className="foot">
         <p>
           Images are processed in server memory for this session only and are
-          not stored permanently. MicroStop never uploads to your stock
-          account — it prepares a package you upload yourself.
+          not stored permanently. MicroStop never uploads to your Adobe
+          account — it prepares the publish-ready package, and you upload it
+          yourself.
         </p>
       </footer>
     </main>

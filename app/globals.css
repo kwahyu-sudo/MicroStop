@@ -295,8 +295,17 @@ button.ghost.small {
   color: var(--ok);
 }
 
-.run-status.stopped {
+.run-status.stopped,
+.run-status.cancelled {
   color: var(--bad);
+}
+
+.run-status.completed {
+  color: var(--ok);
+}
+
+.optimize-note {
+  margin: 8px 0 0;
 }
 
 .images {
@@ -476,6 +485,21 @@ button.ghost.small {
 .stopped {
   border-color: #fecaca;
   background: var(--bad-bg);
+}
+
+/* Confirmation gate */
+.gate-actions {
+  margin-top: 20px;
+}
+
+.titles.excluded li {
+  color: var(--muted);
+}
+
+.review-tag {
+  color: var(--review);
+  font-weight: 600;
+  font-size: 0.88rem;
 }
 
 .foot {

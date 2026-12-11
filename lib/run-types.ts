@@ -25,7 +25,26 @@ export type ImageStatus =
 export type RunStatus =
   | "running"
   | "awaiting-confirmation"
-  | "stopped";
+  | "stopped"
+  | "completed"
+  | "cancelled";
+
+/** One file inside the finalized ZIP, as reported by the packager. */
+export interface PackagedFileInfo {
+  originalFilename: string;
+  /** Final filename inside the ZIP, e.g. "clay-cat-on-roof-01.jpg". */
+  filename: string;
+  title: string;
+  keywordCount: number;
+}
+
+/** Set only after the user explicitly confirms and the ZIP is built (S5b). */
+export interface PackageInfo {
+  /** Download filename, e.g. "microstop-package-adobe.zip". */
+  filename: string;
+  files: PackagedFileInfo[];
+  createdAt: string;
+}
 
 export interface PlanStep {
   /** 1-based step number shown in the plan panel. */
@@ -111,6 +130,8 @@ export interface RunState {
   status: RunStatus;
   images: ImageState[];
   summary?: RunSummary;
+  /** Present only when status is "completed" (package built after yes). */
+  package?: PackageInfo;
   /** Clean-stop message when status is "stopped". */
   error?: string;
   retryable: boolean;
