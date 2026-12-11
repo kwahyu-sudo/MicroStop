@@ -1,56 +1,471 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import type {
+  ImageState,
+  RunState,
+  StepStatus,
+} from "@/lib/run-types";
+
+const MAX_IMAGES = 20;
+const EXAMPLES = [
+  "Prepare these images for Adobe Stock upload",
+  "Siapkan gambar-gambar ini buat upload Adobe Stock, gaya clay",
+  "Prepare these images for Shutterstock",
+];
+
+interface PickedFile {
+  file: File;
+  thumbUrl: string | null;
+}
+
+const STEP_LABELS: { key: keyof ImageState["steps"]; label: string }[] = [
+  { key: "qc", label: "Technical QC" },
+  { key: "duplicate", label: "Duplicate check" },
+  { key: "vision", label: "Visual QC + metadata" },
+  { key: "validation", label: "Validation" },
+];
+
+const STATUS_ICON: Record<StepStatus, string> = {
+  waiting: "○",
+  running: "◐",
+  passed: "✓",
+  flagged: "⚑",
+  failed: "✗",
+  skipped: "–",
+};
+
+const IMAGE_STATUS_LABEL: Record<ImageState["status"], string> = {
+  waiting: "Waiting",
+  running: "Working…",
+  passed: "Passed",
+  flagged: "Flagged — excluded",
+  failed: "Failed — run stopped here",
+  "needs-review": "Needs review",
+};
+
+/** Read an SSE snapshot stream from fetch, calling onState per event. */
+async function consumeStream(
+  res: Response,
+  onState: (s: RunState) => void,
+): Promise<void> {
+  if (!res.ok || !res.body) {
+    let message = `Request failed (${res.status}).`;
+    try {
+      const data = (await res.json()) as { error?: string };
+      if (data.error) message = data.error;
+    } catch {
+      /* keep default */
+    }
+    throw new Error(message);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let sep: number;
+    while ((sep = buffer.indexOf("\n\n")) >= 0) {
+      const chunk = buffer.slice(0, sep);
+      buffer = buffer.slice(sep + 2);
+      const dataLine = chunk
+        .split("\n")
+        .find((l) => l.startsWith("data:"));
+      if (!dataLine) continue;
+      const payload = JSON.parse(dataLine.slice(5).trim()) as
+        | RunState
+        | { message: string };
+      if ("message" in payload) throw new Error(payload.message);
+      onState(payload);
+    }
+  }
+}
+
 export default function Home() {
+  const [request, setRequest] = useState("");
+  const [picked, setPicked] = useState<PickedFile[]>([]);
+  const [run, setRun] = useState<RunState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  useEffect(
+    () => () => picked.forEach((p) => p.thumbUrl && URL.revokeObjectURL(p.thumbUrl)),
+    // revoke only on unmount; individual removals revoke in removeFile
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  const addFiles = useCallback((files: FileList | File[]) => {
+    setError(null);
+    setPicked((prev) => {
+      const next = [...prev];
+      for (const file of Array.from(files)) {
+        if (next.length >= MAX_IMAGES) {
+          setError(`One run handles at most ${MAX_IMAGES} images — extra files were not added.`);
+          break;
+        }
+        next.push({
+          file,
+          thumbUrl: file.type.startsWith("image/")
+            ? URL.createObjectURL(file)
+            : null,
+        });
+      }
+      return next;
+    });
+  }, []);
+
+  const removeFile = (index: number) =>
+    setPicked((prev) => {
+      const target = prev[index];
+      if (target?.thumbUrl) URL.revokeObjectURL(target.thumbUrl);
+      return prev.filter((_, i) => i !== index);
+    });
+
+  const canStart = !busy && request.trim().length > 0 && picked.length > 0;
+
+  async function start() {
+    if (!canStart) return;
+    setBusy(true);
+    setError(null);
+    setRun(null);
+    try {
+      const form = new FormData();
+      form.set("request", request.trim());
+      for (const p of picked) form.append("images", p.file);
+      const res = await fetch("/api/runs", { method: "POST", body: form });
+      await consumeStream(res, setRun);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function retry() {
+    if (!run || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/runs/${run.id}/retry`, { method: "POST" });
+      await consumeStream(res, setRun);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function reset() {
+    setRun(null);
+    setError(null);
+  }
+
   return (
     <main className="page">
       <header className="hero">
-        <p className="eyebrow">Edvinci AI Hackathon 2026 · PS-04 · Work in progress</p>
+        <p className="eyebrow">Edvinci AI Hackathon 2026 · PS-04</p>
         <h1>MicroStop</h1>
         <p className="lede">
-          Tell the agent what to prepare, drop in a batch of microstock images,
-          and it QCs each file, writes titles and keywords, then — after your
-          confirmation — hands back an upload-ready package.
+          Tell the agent what to prepare, drop in a batch of microstock
+          images, and it QCs each file, writes titles and keywords, then
+          stops for your confirmation before anything is packaged.
         </p>
       </header>
 
-      <section className="request" aria-label="Agent request">
-        <label htmlFor="request">What should MicroStop do?</label>
+      <section className="card" aria-label="Agent request">
+        <label htmlFor="request" className="field-label">
+          What should MicroStop do?{" "}
+          <span className="hint">(plain language, English or Indonesian — required)</span>
+        </label>
         <textarea
           id="request"
-          rows={3}
+          rows={2}
           placeholder="e.g. Prepare these 10 images for Adobe Stock upload"
-          disabled
+          value={request}
+          onChange={(e) => setRequest(e.target.value)}
+          disabled={busy}
         />
-        <div className="dropzone" aria-disabled="true">
-          Drop JPG or PNG images here (up to 20 per run)
+        <div className="chips" aria-label="Example requests">
+          {EXAMPLES.map((ex) => (
+            <button
+              key={ex}
+              type="button"
+              className="chip"
+              disabled={busy}
+              onClick={() => setRequest(ex)}
+            >
+              {ex}
+            </button>
+          ))}
         </div>
-        <button type="button" disabled>
-          Start agent
-        </button>
-        <p className="note">
-          The request box, plan panel, and live progress land in the next build
-          blocks. This skeleton only proves the app builds and deploys.
-        </p>
+
+        <div
+          className={`dropzone${dragOver ? " over" : ""}`}
+          role="button"
+          tabIndex={0}
+          aria-label="Add images"
+          onClick={() => fileInput.current?.click()}
+          onKeyDown={(e) => e.key === "Enter" && fileInput.current?.click()}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragOver(true);
+          }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOver(false);
+            addFiles(e.dataTransfer.files);
+          }}
+        >
+          Drop JPG or PNG images here, or click to choose
+          <span className="hint"> — up to {MAX_IMAGES} per run, 15 MB each, ≥4 MP</span>
+        </div>
+        <input
+          ref={fileInput}
+          type="file"
+          accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+          multiple
+          hidden
+          onChange={(e) => {
+            if (e.target.files) addFiles(e.target.files);
+            e.target.value = "";
+          }}
+        />
+
+        {picked.length > 0 && (
+          <ul className="picked">
+            {picked.map((p, i) => (
+              <li key={`${p.file.name}-${i}`}>
+                {p.thumbUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={p.thumbUrl} alt="" />
+                ) : (
+                  <span className="thumb-fallback">?</span>
+                )}
+                <span className="picked-name">{p.file.name}</span>
+                <span className="hint">
+                  {(p.file.size / 1024).toFixed(0)} KB
+                </span>
+                <button
+                  type="button"
+                  className="remove"
+                  aria-label={`Remove ${p.file.name}`}
+                  disabled={busy}
+                  onClick={() => removeFile(i)}
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <div className="actions">
+          <button type="button" className="primary" disabled={!canStart} onClick={start}>
+            {busy ? "Agent working…" : "Start agent"}
+          </button>
+          {!busy && request.trim() === "" && (
+            <span className="hint">Write a request first — images alone don&apos;t start the agent.</span>
+          )}
+          {!busy && request.trim() !== "" && picked.length === 0 && (
+            <span className="hint">Add at least one image.</span>
+          )}
+          {run && !busy && (
+            <button type="button" className="ghost" onClick={reset}>
+              Clear results
+            </button>
+          )}
+        </div>
+        {error && (
+          <p className="banner error" role="alert">
+            {error}
+          </p>
+        )}
       </section>
 
-      <section className="steps" aria-label="How it will work">
-        <ol>
-          <li>
-            <strong>Plan</strong> — the agent shows its steps, tools, and why
-            before it runs.
-          </li>
-          <li>
-            <strong>QC + metadata</strong> — technical checks, duplicate
-            detection, visual judgement, titles and 25–40 keywords per image.
-          </li>
-          <li>
-            <strong>Confirm</strong> — nothing is packaged until you approve
-            the batch summary.
-          </li>
-          <li>
-            <strong>Package</strong> — renamed JPGs with embedded metadata, an
-            Adobe-format CSV, and a QC report, zipped for upload.
-          </li>
-        </ol>
-      </section>
+      {run && (
+        <>
+          <section className="card" aria-label="Agent plan">
+            <h2>Plan</h2>
+            <p className="hint">
+              Request: “{run.request}” · Target:{" "}
+              {run.platform === "adobe" ? "Adobe Stock" : "generic package"}
+            </p>
+            {run.platformNote && <p className="banner note">{run.platformNote}</p>}
+            <ol className="plan">
+              {run.plan.map((step) => (
+                <li key={step.n}>
+                  <div>
+                    <strong>
+                      {step.n}. {step.title}
+                    </strong>
+                    <span className="tool">{step.tool}</span>
+                  </div>
+                  <p>{step.why}</p>
+                </li>
+              ))}
+            </ol>
+          </section>
+
+          <section className="card" aria-label="Progress">
+            <h2>
+              Progress{" "}
+              <span className={`run-status ${run.status}`}>
+                {run.status === "running" && "running…"}
+                {run.status === "awaiting-confirmation" && "done — awaiting your confirmation"}
+                {run.status === "stopped" && "stopped cleanly"}
+              </span>
+            </h2>
+            <div className="images">
+              {run.images.map((img) => (
+                <ImageCard
+                  key={img.index}
+                  img={img}
+                  thumbUrl={picked[img.index]?.thumbUrl ?? null}
+                />
+              ))}
+            </div>
+          </section>
+
+          {run.status === "stopped" && (
+            <section className="card stopped" aria-label="Run stopped">
+              <h2>The agent stopped — nothing was invented or packaged</h2>
+              <p>{run.error}</p>
+              <button type="button" className="primary" disabled={busy} onClick={retry}>
+                {busy ? "Retrying…" : "Retry from where it stopped"}
+              </button>
+            </section>
+          )}
+
+          {run.summary && run.status === "awaiting-confirmation" && (
+            <section className="card summary" aria-label="Batch summary">
+              <h2>Batch summary — ready for your confirmation</h2>
+              <ul className="counts">
+                <li><strong>{run.summary.passed}</strong> passed</li>
+                <li><strong>{run.summary.needsReview}</strong> need review</li>
+                <li><strong>{run.summary.flagged}</strong> flagged &amp; excluded</li>
+                <li><strong>{run.summary.total}</strong> total</li>
+              </ul>
+              {run.summary.titles.length > 0 && (
+                <>
+                  <h3>Titles that will go into the package</h3>
+                  <ul className="titles">
+                    {run.summary.titles.map((t) => (
+                      <li key={t.name}>
+                        <span className="hint">{t.name}</span> — {t.title}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              <p className="banner note">
+                The agent stops here. Packaging (renamed JPGs with embedded
+                metadata + CSV + QC report in a ZIP) only happens after your
+                explicit confirmation in the next step — nothing has been
+                finalized yet.
+              </p>
+            </section>
+          )}
+        </>
+      )}
+
+      <footer className="foot">
+        <p>
+          Images are processed in server memory for this session only and are
+          not stored permanently. MicroStop never uploads to your stock
+          account — it prepares a package you upload yourself.
+        </p>
+      </footer>
     </main>
+  );
+}
+
+function ImageCard({
+  img,
+  thumbUrl,
+}: {
+  img: ImageState;
+  thumbUrl: string | null;
+}) {
+  const [showKeywords, setShowKeywords] = useState(false);
+  return (
+    <article className={`image-card ${img.status}`}>
+      <header>
+        {thumbUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={thumbUrl} alt="" />
+        ) : (
+          <span className="thumb-fallback">?</span>
+        )}
+        <div>
+          <strong>{img.name}</strong>
+          <span className={`badge ${img.status}`}>
+            {IMAGE_STATUS_LABEL[img.status]}
+          </span>
+          {img.qc?.width && (
+            <span className="hint">
+              {img.qc.width}×{img.qc.height} · {img.qc.megapixels?.toFixed(2)} MP ·{" "}
+              {(img.qc.format ?? "").toUpperCase()}
+            </span>
+          )}
+        </div>
+      </header>
+
+      <ol className="steps-list">
+        {STEP_LABELS.map(({ key, label }) => {
+          const step = img.steps[key];
+          return (
+            <li key={key} className={step.status}>
+              <span className="step-icon" aria-hidden>
+                {STATUS_ICON[step.status]}
+              </span>
+              <span className="step-label">{label}</span>
+              {step.detail && <span className="step-detail">{step.detail}</span>}
+            </li>
+          );
+        })}
+      </ol>
+
+      {img.flags.length > 0 && (
+        <ul className="flags">
+          {img.flags.map((f) => (
+            <li key={f.code}>⚑ {f.message}</li>
+          ))}
+        </ul>
+      )}
+
+      {img.vision && (
+        <div className="vision">
+          <p className="vision-title">{img.vision.title}</p>
+          <p className="hint">
+            {img.vision.category} · {img.vision.keywords.length} keywords ·
+            confidence {Math.round(img.vision.confidence * 100)}% ·{" "}
+            {img.vision.commercialOk ? "commercially OK" : "not commercially usable"} ·{" "}
+            {img.vision.provider}
+          </p>
+          {img.vision.defects.length > 0 && (
+            <p className="defects">Defects: {img.vision.defects.join("; ")}</p>
+          )}
+          {img.vision.warnings.length > 0 && (
+            <p className="defects">Warnings: {img.vision.warnings.join("; ")}</p>
+          )}
+          <button
+            type="button"
+            className="ghost small"
+            onClick={() => setShowKeywords((v) => !v)}
+          >
+            {showKeywords ? "Hide keywords" : "Show keywords"}
+          </button>
+          {showKeywords && (
+            <p className="keywords">{img.vision.keywords.join(", ")}</p>
+          )}
+        </div>
+      )}
+    </article>
   );
 }
