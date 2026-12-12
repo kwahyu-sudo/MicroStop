@@ -46,7 +46,7 @@ export default function ConfirmationGate({
         <h2>Cancelled — no package was created</h2>
         <p>
           You said no at the confirmation gate, so nothing was packaged,
-          renamed, or uploaded. The images were dropped from server memory.
+          renamed, or uploaded.
           Start a new run whenever you are ready.
         </p>
       </section>
@@ -92,7 +92,7 @@ export default function ConfirmationGate({
             {packaging ? "Preparing download…" : "Download the package again"}
           </button>
           <span className="hint">
-            Same ZIP as before — re-downloading needs this explicit click too.
+            Re-downloading needs this explicit click too.
           </span>
         </div>
       </section>

@@ -6,12 +6,14 @@ microstock contributor: it QCs a batch of images, writes a title and
 prepares an upload-ready package (renamed JPGs with embedded metadata,
 an Adobe-format `metadata.csv`, and a `qc-report.md`, zipped).
 
-> **Status: built and tested locally.** Written fresh during the Edvinci
+> **Status: built, tested, and deployed** (https://microstop.vercel.app). Written fresh during the Edvinci
 > AI Hackathon 2026 (PS-04, open innovation), 12–13 Dec 2026. The full
-> flow runs end to end locally: plain-language request → visible plan →
+> flow runs end to end: plain-language request → visible plan →
 > technical QC + duplicate check → vision metadata → confirmation gate →
-> ZIP package. A built-in sample batch (6 images) lets anyone try it
-> without uploading their own files. Automated tests: 44 unit/integration
+> ZIP package. A built-in sample batch (6 images, including 1
+> undersized and 1 duplicate) lets anyone try it without uploading
+> their own files; how many of the rest pass visual QC is the vision
+> model's call and can vary between runs. Automated tests: 53 unit/integration
 > tests + 8 vision tests, all passing. Judge-variation evaluation,
 > including forced-failure cases, is in
 > [`docs/evaluation.md`](docs/evaluation.md).
@@ -74,8 +76,10 @@ Tests: `npm test` and `npm run test:vision`.
 
 ## Known limitations
 
-- Runs live in server memory (~30 min TTL); a refresh loses the run id
-  in the UI even though the run itself completes safely server-side.
+- Run state lives in server memory during a run, but confirmation and
+  retry do not depend on it: the browser resubmits the prepared files
+  plus the final run state, so they work across serverless instances.
+  A page refresh still loses the in-browser results.
 - Rate limit: 10 runs per 10 minutes per IP; max 20 images per run.
 - Only Adobe has a platform-specific package format; other named
   platforms get the generic package with an explanatory note.

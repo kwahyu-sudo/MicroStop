@@ -194,9 +194,14 @@ export function embedXmpInJpeg(
   return Buffer.concat(kept);
 }
 
-/** RFC 4180 cell: quote when needed, double inner quotes. */
+/**
+ * RFC 4180 cell: quote when needed, double inner quotes. A leading
+ * =, +, -, @ (or tab/CR) is prefixed with a single quote so spreadsheet
+ * apps never evaluate a title/keyword as a formula (CSV injection).
+ */
 function csvCell(value: string): string {
-  return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
 /**

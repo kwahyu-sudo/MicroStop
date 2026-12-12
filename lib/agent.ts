@@ -336,7 +336,7 @@ export async function executeRun(id: string, emit: Emit): Promise<void> {
     state.error =
       "The agent hit an unexpected internal error and stopped cleanly. " +
       "Images already processed keep their results; nothing was packaged. " +
-      "Retry to resume from where it stopped.";
+      "Retry to run the batch again.";
     state.summary = summarize(state);
     try {
       emit(snapshot(state));
@@ -488,7 +488,7 @@ async function executePhases(stored: StoredRun, emit: Emit): Promise<void> {
         state.retryable = true;
         state.error =
           `Stopped at “${img.name}”: ${outcome.reason} ` +
-          "Images already processed keep their results; nothing was packaged. Fix the cause and retry to resume from here.";
+          "Images already processed keep their results; nothing was packaged. Fix the cause and retry the run.";
         state.summary = summarize(state);
         send();
         return;

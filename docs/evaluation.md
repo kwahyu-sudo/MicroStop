@@ -29,7 +29,7 @@ needs one run with a real key before submission.
 | c | Request says "Shutterstock" | Unsupported platform handling | Pass (to vision) | Falls back to generic **with a visible note** ("Shutterstock-specific packaging isn't supported yet…"), never silently pretends |
 | d | PNG ≥4 MP (3840×2560, 3.3 MB) | Non-JPEG input | Pass (to vision) | QC passed as PNG; packager converts PNG→JPEG (unit-tested). Note: in the browser UI a PNG this large is downscaled to JPEG before upload |
 | e | Corrupt file (text renamed `.jpg`) mid-batch | Forced failure inside a batch | Pass | Flagged `unreadable` with a clear English message, skipped; the other images were still QC'd (undersized one flagged with actual numbers) |
-| f | Sample batch: 4 pass + 1 undersized + 1 duplicate | Mixed batch, duplicate detection | Pass (to vision) | Samples 01–04 passed QC + duplicate check; 05 flagged undersized (1225×817, 1.00 MP); 06 flagged duplicate of 01 (hash distance 0/64); run stopped cleanly at vision with 3 images still queued, titles list empty (nothing invented) |
+| f | Sample batch: 6 images incl. 1 undersized + 1 duplicate (pass count varies with vision) | Mixed batch, duplicate detection | Pass (to vision) | Samples 01–04 passed technical QC + duplicate check (visual-QC verdicts vary by run); 05 flagged undersized (1225×817, 1.00 MP); 06 flagged duplicate of 01 (hash distance 0/64); run stopped cleanly at vision with 3 images still queued, titles list empty (nothing invented) |
 | g | No request text (and whitespace-only) | Plain-language request is mandatory | Pass | HTTP 400, clear English error; uploading images alone does not start the agent |
 | h | 21 images | Batch cap (20) | Pass | HTTP 400 "Too many images: 21. One run handles at most 20." — rejected before any processing |
 | i | File >15 MB (16.4 MB) | Per-file size limit | Pass | Flagged `too-large` with the actual size, excluded, batch continued to the gate. A 31 MB file is refused outright (HTTP 413). Note: in the UI, a decodable oversized image is downscaled in the browser first, so this flag mainly guards direct/API uploads |
@@ -58,7 +58,7 @@ ever generated when vision fails.
 - Vision success has not yet been run live with a real API key in this
   evaluation round (see limitation above) — do one live run before
   claiming end-to-end timing.
-- Runs live in server memory (~30 min TTL); a refresh loses the run id
+- Confirmation/retry are stateless (browser resubmits files + run state); a refresh loses the in-browser results
   in the UI even though the run itself now completes safely server-side.
 - Rate limit: 10 runs per 10 minutes per IP.
 - Shutterstock (and other named platforms) get the generic package with

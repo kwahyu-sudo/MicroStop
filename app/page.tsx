@@ -18,9 +18,10 @@ const EXAMPLES = [
 ];
 
 /**
- * Built-in sample batch (public/samples): 4 images that pass QC, 1
+ * Built-in sample batch (public/samples): 6 images, including 1
  * undersized (~1 MP) and 1 duplicate of the first — so the full flow,
- * including both flags, runs end-to-end with no images of your own.
+ * including flags, runs end-to-end with no images of your own. How many
+ * of the rest pass visual QC is the vision model's call and can vary.
  */
 const SAMPLE_REQUEST = "Prepare these images for Adobe Stock upload";
 const SAMPLE_FILES = [
@@ -114,6 +115,12 @@ export default function Home() {
   const [loadingSamples, setLoadingSamples] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  /**
+   * Prepared (optimized) files + request of the current run, kept in the
+   * browser. Serverless instances don't share memory, so confirmation and
+   * retry resubmit these instead of relying on server-side run state.
+   */
+  const preparedRun = useRef<{ request: string; files: File[] } | null>(null);
 
   useEffect(
     () => () => picked.forEach((p) => p.thumbUrl && URL.revokeObjectURL(p.thumbUrl)),
@@ -168,6 +175,7 @@ export default function Home() {
         return files.map((file) => ({ file, thumbUrl: URL.createObjectURL(file) }));
       });
       setRequest(SAMPLE_REQUEST);
+      preparedRun.current = null;
       setRun(null);
       setOptimizeNote(null);
     } catch (err) {
@@ -203,6 +211,10 @@ export default function Home() {
         );
       }
       setPhase("running");
+      preparedRun.current = {
+        request: request.trim(),
+        files: prepared.map((p) => p.file),
+      };
       const form = new FormData();
       form.set("request", request.trim());
       for (const p of prepared) form.append("images", p.file);
@@ -222,11 +234,27 @@ export default function Home() {
     setPackaging(true);
     setError(null);
     try {
-      const res = await fetch(`/api/runs/${run.id}/package`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ confirm: true }),
-      });
+      // Stateless confirm: resubmit the prepared files + final run state;
+      // the server rebuilds the ZIP from this payload, so it works even
+      // when this request lands on a different serverless instance.
+      const kept = preparedRun.current;
+      let res: Response;
+      if (kept && kept.files.length === run.images.length) {
+        const form = new FormData();
+        form.set("confirm", "true");
+        form.set("run", JSON.stringify(run));
+        for (const file of kept.files) form.append("images", file);
+        res = await fetch(`/api/runs/${run.id}/package`, {
+          method: "POST",
+          body: form,
+        });
+      } else {
+        res = await fetch(`/api/runs/${run.id}/package`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ confirm: true }),
+        });
+      }
       if (!res.ok) {
         let message = `Package request failed (${res.status}).`;
         try {
@@ -257,29 +285,22 @@ export default function Home() {
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      // Refresh run state (now "completed" with the package contents);
-      // fall back to the response header if the refresh fails.
-      try {
-        const stateRes = await fetch(`/api/runs/${run.id}`);
-        if (stateRes.ok) setRun((await stateRes.json()) as RunState);
-        else throw new Error("refresh failed");
-      } catch {
-        if (files) {
-          setRun((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  status: "completed",
-                  package: {
-                    filename,
-                    files,
-                    createdAt: new Date().toISOString(),
-                  },
-                }
-              : prev,
-          );
-        }
-      }
+      // Mark completed from the package response itself — a follow-up
+      // GET could land on an instance that never saw this run (404).
+      setRun((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: "completed",
+              retryable: false,
+              package: {
+                filename,
+                files: files ?? prev.package?.files ?? [],
+                createdAt: new Date().toISOString(),
+              },
+            }
+          : prev,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -295,6 +316,14 @@ export default function Home() {
     try {
       const res = await fetch(`/api/runs/${run.id}/cancel`, { method: "POST" });
       const data = (await res.json()) as RunState & { error?: string };
+      if (res.status === 404) {
+        // Different serverless instance: nothing to cancel server-side,
+        // and no package was created. Reflect the choice locally.
+        setRun((prev) =>
+          prev ? { ...prev, status: "cancelled", retryable: false } : prev,
+        );
+        return;
+      }
       if (!res.ok) throw new Error(data.error ?? `Cancel failed (${res.status}).`);
       setRun(data);
     } catch (err) {
@@ -309,7 +338,18 @@ export default function Home() {
     setBusy(true);
     setError(null);
     try {
-      const res = await fetch(`/api/runs/${run.id}/retry`, { method: "POST" });
+      // Stateless retry: resubmit request + prepared files as a fresh
+      // run (the stopped run may live on another serverless instance).
+      const kept = preparedRun.current;
+      let res: Response;
+      if (kept) {
+        const form = new FormData();
+        form.set("request", kept.request);
+        for (const file of kept.files) form.append("images", file);
+        res = await fetch("/api/runs", { method: "POST", body: form });
+      } else {
+        res = await fetch(`/api/runs/${run.id}/retry`, { method: "POST" });
+      }
       await consumeStream(res, setRun);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -319,6 +359,7 @@ export default function Home() {
   }
 
   function reset() {
+    preparedRun.current = null;
     setRun(null);
     setError(null);
   }
@@ -372,8 +413,9 @@ export default function Home() {
             {loadingSamples ? "Loading sample data…" : "Try sample data"}
           </button>
           <span className="hint">
-            No images handy? Load 6 sample images (4 pass, 1 undersized, 1
-            duplicate) with the request filled in — then press Start agent.
+            No images handy? Load 6 sample images, including 1 undersized
+            and 1 duplicate, with the request filled in — then press Start
+            agent.
           </span>
         </div>
 
@@ -524,7 +566,7 @@ export default function Home() {
               <h2>The agent stopped — nothing was invented or packaged</h2>
               <p>{run.error}</p>
               <button type="button" className="primary" disabled={busy} onClick={retry}>
-                {busy ? "Retrying…" : "Retry from where it stopped"}
+                {busy ? "Retrying…" : "Retry run"}
               </button>
             </section>
           )}
