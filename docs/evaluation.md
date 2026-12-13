@@ -4,21 +4,17 @@ How this was tested: production build (`npm run build` + `next start`)
 running locally, driven through the real HTTP API (`POST /api/runs` SSE,
 `/package`, `/cancel`, `/retry`) with the built-in sample batch and
 generated fixtures (PNG conversion, corrupt file, oversized file).
-Automated suites: `npm test` (44 tests) and `npm run test:vision`
+Automated suites: `npm test` (53 tests) and `npm run test:vision`
 (8 tests), all passing.
 
-**Honest limitation up front:** no vision API key was installed in the
-local test environment, so the *vision-success* path (real Gemini/Groq
-call producing a title + keywords, then packaging that result) was
-**not** exercised live end-to-end in this round. Cases below that need
-vision therefore verify everything up to the vision step plus the clean
-stop when vision is unavailable — which is itself one of the tested
-failure modes. The confirmation gate and packager with a passed image
-are covered by integration tests (`lib/package-gate.test.ts`) that
-inject an awaiting-confirmation run state and call the real route
-handlers, and vision output validation/fallback by
-`lib/vision.test.mts` with a stubbed fetch. Live vision success still
-needs one run with a real key before submission.
+**Update 13 Dec 2026:** the vision-success path has since run live in
+production (https://microstop.vercel.app) end to end — sample batch:
+2 passed, 4 flagged with reasons, confirmation gate held, and the
+confirmed ZIP verified (renamed JPGs with embedded XMP,
+`metadata.csv`, `qc-report.md`). The table below records the earlier
+local round, where no vision API key was installed locally, so those
+cases verified everything up to the vision step plus the clean stop
+when vision is unavailable — itself one of the tested failure modes.
 
 ## Test tasks
 
@@ -55,9 +51,6 @@ ever generated when vision fails.
 
 ## Known limitations (for the README)
 
-- Vision success has not yet been run live with a real API key in this
-  evaluation round (see limitation above) — do one live run before
-  claiming end-to-end timing.
 - Confirmation/retry are stateless (browser resubmits files + run state); a refresh loses the in-browser results
   in the UI even though the run itself now completes safely server-side.
 - Rate limit: 10 runs per 10 minutes per IP.
@@ -67,31 +60,20 @@ ever generated when vision fails.
   the original is), so packaged files are the optimized versions — this
   is stated in the UI.
 
-## Ukur waktu manual (buat Iwan, Sabtu malam)
+## Manual timing baseline (measured 13 Dec 2026)
 
-Tujuan: angka "manual vs agent" di README harus hasil ukur, bukan
-estimasi. Ukur **3 gambar** dari batch aslimu (bukan data contoh),
-tanpa bantuan MicroStop/AI sama sekali, pakai stopwatch HP.
+Protocol: prepare real images entirely by hand — no MicroStop, no AI —
+timing each image from opening it to upload-ready (manual QC, title +
+keywords, metadata embed, rename).
 
-Per gambar, satu sesi timer dari awal sampai akhir:
+Recorded result: **n = 1 image, 5 minutes 51 seconds total**, with
+~19 keywords written. That keyword count is below MicroStop's 25–40
+target, so full-spec manual preparation would take longer than this
+figure. Used as the per-image average (5.85 min/image), it extrapolates
+to ≈58–59 minutes for a 10-image batch.
 
-1. **Mulai timer** saat membuka gambar pertama.
-2. QC manual: cek dimensi/MP, format, lihat cacat visual, cek duplikat
-   terhadap batch.
-3. Tulis title + 25–40 keywords sendiri (seperti biasanya buat Adobe).
-4. Embed metadata ke file + rename, siap upload.
-5. **Stop timer** saat file siap upload. Catat menitnya, lanjut gambar
-   berikutnya dengan timer baru.
-
-Catat di tabel ini (atau kirim angkanya ke Hannibal):
-
-| Gambar | QC (mnt) | Title+keywords (mnt) | Embed+rename (mnt) | Total (mnt) |
-|--------|----------|----------------------|--------------------|-------------|
-| 1 | | | | |
-| 2 | | | | |
-| 3 | | | | |
-
-Kalau sub-langkahnya susah dipisah, total per gambar saja cukup.
-Angka README = rata-rata total × 10 gambar, dibandingkan dengan waktu
-agent dari run demo (diukur terpisah, termasuk review di gerbang
-konfirmasi).
+Limitations, stated plainly: this is a single timed image (n=1), not a
+3-image average, and it under-specifies keywords versus what MicroStop
+produces. It is a measured floor for the manual side, not a precise
+benchmark. No agent runtime number is claimed here; the agent run is
+shown end to end in the demo video.

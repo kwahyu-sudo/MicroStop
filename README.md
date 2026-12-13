@@ -30,9 +30,14 @@ per image instead of dying on them, and stops for confirmation before
 finalizing the package. It does not upload to a real contributor account;
 the confirmation gate is on finalizing the publish-ready package.
 
-**Manual vs agent time:** measured, not estimated — see
-`docs/evaluation.md` for the timing protocol (3 real images timed by
-hand vs one agent run including the confirmation review).
+**Manual vs agent time:** measured manual baseline — one real image
+prepared entirely by hand (QC, title, ~19 keywords, metadata embed +
+rename, upload-ready) took the contributor **5 minutes 51 seconds**,
+timed 13 Dec 2026. Note the ~19 keywords is below MicroStop's 25–40
+target, so full-spec manual prep would take longer. Extrapolated at
+that average (5.85 min/image), a 10-image batch is ≈58–59 minutes of
+manual work. The agent side is shown end to end in the demo video;
+details and limitations in [`docs/evaluation.md`](docs/evaluation.md).
 
 ## How it works
 
